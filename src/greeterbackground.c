@@ -1086,6 +1086,8 @@ greeter_background_save_xroot(GreeterBackground* background)
 
     priv = background->priv;
     surface = create_root_surface(priv->screen);
+    if (!surface)
+        return;
     cr = cairo_create(surface);
 
     gdk_cairo_set_source_rgba(cr, &ROOT_COLOR);
