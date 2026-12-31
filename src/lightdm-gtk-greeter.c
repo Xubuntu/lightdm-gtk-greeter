@@ -93,6 +93,7 @@ static GtkWidget    *login_window;
 static GtkImage     *user_image;
 static GtkComboBox  *user_combo;
 static GtkEntry     *username_entry, *password_entry;
+static gboolean      password_submitted = FALSE;
 static GtkLabel     *message_label;
 static GtkInfoBar   *info_bar;
 static GtkButton    *cancel_button, *login_button;
@@ -1216,7 +1217,11 @@ process_prompts (LightDMGreeter *ldm)
 
         gtk_widget_show (GTK_WIDGET (password_entry));
         gtk_widget_grab_focus (GTK_WIDGET (password_entry));
-        gtk_entry_set_text (password_entry, "");
+        /* Only clear text that was already submitted (e.g. a previous
+         * response). Text the user typed before this prompt arrived is
+         * kept, so keystrokes are not lost (Debian bug #909019). */
+        if (password_submitted)
+            gtk_entry_set_text (password_entry, "");
         gtk_entry_set_visibility (password_entry, message->type.prompt != LIGHTDM_PROMPT_TYPE_SECRET);
         if (message_label_is_empty () && password_prompted)
         {
@@ -2496,6 +2501,7 @@ login_cb (GtkWidget *widget)
 #else
         lightdm_greeter_respond (greeter, gtk_entry_get_text (password_entry));
 #endif
+        password_submitted = TRUE;
         /* If we have questions pending, then we continue processing
          * those, until we are done. (Otherwise, authentication will
          * not complete.) */
@@ -2531,6 +2537,14 @@ user_combo_key_press_cb (GtkWidget *widget, GdkEventKey *event, gpointer user_da
         return TRUE;
     }
     return FALSE;
+}
+
+static void
+password_entry_changed_cb (GtkEditable *editable, gpointer user_data)
+{
+    /* Any edit (typed characters or a programmatic clear) means the current
+     * entry content is not a stale submitted response. */
+    password_submitted = FALSE;
 }
 
 static void
@@ -3100,6 +3114,7 @@ main (int argc, char **argv)
     user_combo = GTK_COMBO_BOX (gtk_builder_get_object (builder, "user_combobox"));
     username_entry = GTK_ENTRY (gtk_builder_get_object (builder, "username_entry"));
     password_entry = GTK_ENTRY (gtk_builder_get_object (builder, "password_entry"));
+    g_signal_connect (password_entry, "changed", G_CALLBACK (password_entry_changed_cb), NULL);
     info_bar = GTK_INFO_BAR (gtk_builder_get_object (builder, "greeter_infobar"));
     message_label = GTK_LABEL (gtk_builder_get_object (builder, "message_label"));
     cancel_button = GTK_BUTTON (gtk_builder_get_object (builder, "cancel_button"));
