@@ -2547,6 +2547,56 @@ password_entry_changed_cb (GtkEditable *editable, gpointer user_data)
     password_submitted = FALSE;
 }
 
+/* While an authentication is running but the next PAM prompt has not
+ * arrived yet, focus sits on the user list (start of session, or after a
+ * failed attempt). Keystrokes typed there are swallowed by the combo's
+ * typeahead search, so the first characters of the password are lost even
+ * though password_entry itself is never cleared (the rest of Debian bug
+ * #909019). Buffer printable input into the still-hidden password entry
+ * during that gap; when the prompt arrives, process_prompts() keeps the
+ * text because it was never submitted. */
+static gboolean
+password_typeahead_cb (GtkWidget *widget, GdkEventKey *event, gpointer user_data)
+{
+    GtkWidget *focus;
+    const gchar *user;
+
+    if (!lightdm_greeter_get_in_authentication (greeter) || prompt_active)
+        return FALSE;
+
+    /* Only steal keys aimed at the user list or the bare window; anything
+     * focused elsewhere (username entry, menus, dialogs) keeps its input. */
+    focus = gtk_window_get_focus (GTK_WINDOW (login_window));
+    if (focus != GTK_WIDGET (login_window) &&
+        !(focus && gtk_widget_is_ancestor (focus, GTK_WIDGET (user_combo))))
+        return FALSE;
+
+    /* For the "*other" flow the next prompt asks for a username, not a
+     * password, so early typing must not go to the password entry. */
+    user = lightdm_greeter_get_authentication_user (greeter);
+    if (!user || g_strcmp0 (user, "*other") == 0)
+        return FALSE;
+
+    if (event->keyval == GDK_KEY_BackSpace)
+    {
+        guint len = gtk_entry_get_text_length (password_entry);
+        if (len > 0)
+            gtk_editable_delete_text (GTK_EDITABLE (password_entry), len - 1, -1);
+        return TRUE;
+    }
+    if (event->string[0] != '\0' && g_unichar_isprint (g_utf8_get_char (event->string)))
+    {
+        gint pos = gtk_entry_get_text_length (password_entry);
+        /* Show the entry on first keystroke so buffered input is visible
+         * as dots instead of looking ignored. */
+        if (!gtk_widget_get_visible (GTK_WIDGET (password_entry)))
+            gtk_widget_show (GTK_WIDGET (password_entry));
+        gtk_editable_insert_text (GTK_EDITABLE (password_entry), event->string, -1, &pos);
+        return TRUE;
+    }
+    return FALSE;
+}
+
 static void
 show_prompt_cb (LightDMGreeter *ldm, const gchar *text, LightDMPromptType type)
 {
@@ -3115,6 +3165,8 @@ main (int argc, char **argv)
     username_entry = GTK_ENTRY (gtk_builder_get_object (builder, "username_entry"));
     password_entry = GTK_ENTRY (gtk_builder_get_object (builder, "password_entry"));
     g_signal_connect (password_entry, "changed", G_CALLBACK (password_entry_changed_cb), NULL);
+    g_signal_connect (user_combo, "key-press-event", G_CALLBACK (password_typeahead_cb), NULL);
+    g_signal_connect (login_window, "key-press-event", G_CALLBACK (password_typeahead_cb), NULL);
     info_bar = GTK_INFO_BAR (gtk_builder_get_object (builder, "greeter_infobar"));
     message_label = GTK_LABEL (gtk_builder_get_object (builder, "message_label"));
     cancel_button = GTK_BUTTON (gtk_builder_get_object (builder, "cancel_button"));
