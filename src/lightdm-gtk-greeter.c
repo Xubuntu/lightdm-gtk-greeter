@@ -2547,51 +2547,121 @@ password_entry_changed_cb (GtkEditable *editable, gpointer user_data)
     password_submitted = FALSE;
 }
 
-/* While an authentication is running but the next PAM prompt has not
- * arrived yet, focus sits on the user list (start of session, or after a
- * failed attempt). Keystrokes typed there are swallowed by the combo's
- * typeahead search, so the first characters of the password are lost even
- * though password_entry itself is never cleared (the rest of Debian bug
- * #909019). Buffer printable input into the still-hidden password entry
- * during that gap; when the prompt arrives, process_prompts() keeps the
- * text because it was never submitted. */
+/* While no PAM prompt is up yet — greeter start, after a failed
+ * attempt, after a cancel, or inside the async authenticate()
+ * round-trip — focus sits on the user list and keystrokes typed there
+ * are swallowed by the combo's typeahead search, so the first
+ * characters of the password are lost even though password_entry itself
+ * is never cleared (the rest of Debian bug #909019). Buffer printable
+ * input into whichever entry answers the next prompt: password_entry
+ * for a real user, username_entry for "*other" (its next prompt wants
+ * a username and its text drives start_authentication via focus-out);
+ * "*guest" never prompts. When the prompt arrives, process_prompts()
+ * keeps the text because it was never submitted.
+ *
+ * The gate is prompt state, not in_authentication: authenticate() is
+ * asynchronous, so gating on it left windows (start, post-cancel, the
+ * daemon round-trip) where early typing still died. The combo's
+ * selected user decides the target for the same reason —
+ * lightdm_greeter_get_authentication_user() is NULL until the daemon
+ * acknowledges. `cancelling` counts as no-prompt: the prompt flag can
+ * outlive the dying authentication it belongs to.
+ *
+ * Buffered text belongs to the user it was typed for. Switching the
+ * combo selection clears it so a stale password cannot ride into a
+ * different account's prompt. */
+static gchar *typeahead_user = NULL;
+
 static gboolean
 password_typeahead_cb (GtkWidget *widget, GdkEventKey *event, gpointer user_data)
 {
     GtkWidget *focus;
-    const gchar *user;
+    GtkTreeModel *model;
+    GtkTreeIter iter;
+    GtkEntry *target;
+    gboolean password_target;
+    gchar *user = NULL;
 
-    if (!lightdm_greeter_get_in_authentication (greeter) || prompt_active)
+    /* A live prompt owns input — unless the authentication it belongs
+     * to is already being torn down. */
+    if (prompt_active && !cancelling)
         return FALSE;
 
-    /* Only steal keys aimed at the user list or the bare window; anything
-     * focused elsewhere (username entry, menus, dialogs) keeps its input. */
+    /* Only steal keys aimed at the user list, the bare window, a button
+     * (letters are dead input there anyway) or nothing at all; a focused
+     * text field, menu or dialog keeps its input. */
     focus = gtk_window_get_focus (GTK_WINDOW (login_window));
-    if (focus != GTK_WIDGET (login_window) &&
-        !(focus && gtk_widget_is_ancestor (focus, GTK_WIDGET (user_combo))))
+    if (focus && focus != GTK_WIDGET (login_window) &&
+        focus != GTK_WIDGET (login_button) &&
+        focus != GTK_WIDGET (cancel_button) &&
+        !gtk_widget_is_ancestor (focus, GTK_WIDGET (user_combo)))
         return FALSE;
 
-    /* For the "*other" flow the next prompt asks for a username, not a
-     * password, so early typing must not go to the password entry. */
-    user = lightdm_greeter_get_authentication_user (greeter);
-    if (!user || g_strcmp0 (user, "*other") == 0)
+    model = gtk_combo_box_get_model (user_combo);
+    if (gtk_combo_box_get_active_iter (user_combo, &iter))
+        gtk_tree_model_get (model, &iter, 0, &user, -1);
+    if (!user || g_strcmp0 (user, "*guest") == 0)
+    {
+        g_free (user);
         return FALSE;
+    }
+
+    /* Which entry answers the next prompt. For "*other" the combo still
+     * shows "*other" after its username prompt submits a real name via
+     * focus-out → start_authentication — at that point
+     * authentication_user is real and the next prompt is a password. */
+    {
+        const gchar *auth_user =
+            lightdm_greeter_get_authentication_user (greeter);
+        const gchar *identity;
+
+        if (g_strcmp0 (user, "*other") == 0 &&
+            !(auth_user && g_strcmp0 (auth_user, "*other") != 0))
+        {
+            password_target = FALSE;
+            identity = "*other";
+        }
+        else
+        {
+            password_target = TRUE;
+            /* A real auth user beats the combo row: during the async
+             * authenticate() round-trip the daemon-side user is what the
+             * prompt will actually be for. */
+            identity = auth_user && *auth_user &&
+                       g_strcmp0 (auth_user, "*other") != 0
+                           ? auth_user : user;
+        }
+        target = password_target ? password_entry : username_entry;
+
+        /* Identity changed since anything was buffered: drop buffered
+         * text from BOTH entries — a password typed for one user must
+         * never survive into another's prompt. */
+        if (g_strcmp0 (typeahead_user, identity) != 0)
+        {
+            gtk_entry_set_text (password_entry, "");
+            gtk_entry_set_text (username_entry, "");
+            g_free (typeahead_user);
+            typeahead_user = g_strdup (identity);
+        }
+    }
+    g_free (user);
 
     if (event->keyval == GDK_KEY_BackSpace)
     {
-        guint len = gtk_entry_get_text_length (password_entry);
+        guint len = gtk_entry_get_text_length (target);
         if (len > 0)
-            gtk_editable_delete_text (GTK_EDITABLE (password_entry), len - 1, -1);
+            gtk_editable_delete_text (GTK_EDITABLE (target), len - 1, -1);
         return TRUE;
     }
     if (event->string[0] != '\0' && g_unichar_isprint (g_utf8_get_char (event->string)))
     {
-        gint pos = gtk_entry_get_text_length (password_entry);
-        /* Show the entry on first keystroke so buffered input is visible
-         * as dots instead of looking ignored. */
-        if (!gtk_widget_get_visible (GTK_WIDGET (password_entry)))
-            gtk_widget_show (GTK_WIDGET (password_entry));
-        gtk_editable_insert_text (GTK_EDITABLE (password_entry), event->string, -1, &pos);
+        gint pos = gtk_entry_get_text_length (target);
+        /* Show the password entry on first keystroke so buffered input
+         * is visible as dots instead of looking ignored. username_entry
+         * is already visible in the "*other" flow. */
+        if (password_target && !gtk_widget_get_visible (GTK_WIDGET (target)))
+            gtk_widget_show (GTK_WIDGET (target));
+        gtk_editable_insert_text (GTK_EDITABLE (target), event->string, -1, &pos);
         return TRUE;
     }
     return FALSE;
