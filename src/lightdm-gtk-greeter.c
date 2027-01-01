@@ -2547,21 +2547,32 @@ password_entry_changed_cb (GtkEditable *editable, gpointer user_data)
     password_submitted = FALSE;
 }
 
-/* While an authentication is running but the next PAM prompt has not
- * arrived yet, focus sits on the user list (start of session, or after a
- * failed attempt). Keystrokes typed there are swallowed by the combo's
- * typeahead search, so the first characters of the password are lost even
- * though password_entry itself is never cleared (the rest of Debian bug
- * #909019). Buffer printable input into the still-hidden password entry
- * during that gap; when the prompt arrives, process_prompts() keeps the
- * text because it was never submitted. */
+/* While no PAM prompt is up yet, focus sits on the user list (greeter
+ * start, after a failed attempt, or after a cancel). Keystrokes typed
+ * there are swallowed by the combo's typeahead search, so the first
+ * characters of the password are lost even though password_entry itself
+ * is never cleared (the rest of Debian bug #909019). Buffer printable
+ * input into the still-hidden password entry during that gap; when the
+ * prompt arrives, process_prompts() keeps the text because it was never
+ * submitted.
+ *
+ * The gate is "no prompt active", NOT in_authentication: authenticate()
+ * is asynchronous, so between the combo selecting a user (or a cancel,
+ * or greeter start) and the daemon marking the session in_authentication
+ * there is still a window where early typing dies — which is why gating
+ * on in_authentication left the bug partially reproducible. Whether the
+ * next prompt wants a password is decided from the combo's selected
+ * user instead: a real user's next prompt is always the password, while
+ * "*other" asks for a username and "*guest" prompts nothing. */
 static gboolean
 password_typeahead_cb (GtkWidget *widget, GdkEventKey *event, gpointer user_data)
 {
     GtkWidget *focus;
-    const gchar *user;
+    GtkTreeModel *model;
+    GtkTreeIter iter;
+    gchar *user = NULL;
 
-    if (!lightdm_greeter_get_in_authentication (greeter) || prompt_active)
+    if (prompt_active)
         return FALSE;
 
     /* Only steal keys aimed at the user list or the bare window; anything
@@ -2571,11 +2582,20 @@ password_typeahead_cb (GtkWidget *widget, GdkEventKey *event, gpointer user_data
         !(focus && gtk_widget_is_ancestor (focus, GTK_WIDGET (user_combo))))
         return FALSE;
 
-    /* For the "*other" flow the next prompt asks for a username, not a
-     * password, so early typing must not go to the password entry. */
-    user = lightdm_greeter_get_authentication_user (greeter);
-    if (!user || g_strcmp0 (user, "*other") == 0)
+    /* For the "*other"/"*guest" selections the next prompt asks for a
+     * username (or nothing), so early typing must not go to the
+     * password entry. A real selected user's next prompt is always the
+     * password — buffer regardless of authentication state. */
+    model = gtk_combo_box_get_model (user_combo);
+    if (gtk_combo_box_get_active_iter (user_combo, &iter))
+        gtk_tree_model_get (model, &iter, 0, &user, -1);
+    if (!user || g_strcmp0 (user, "*other") == 0 ||
+        g_strcmp0 (user, "*guest") == 0)
+    {
+        g_free (user);
         return FALSE;
+    }
+    g_free (user);
 
     if (event->keyval == GDK_KEY_BackSpace)
     {

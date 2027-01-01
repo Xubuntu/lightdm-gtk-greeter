@@ -53,13 +53,17 @@ typed before the PAM prompt arrives gets discarded:
 - `62cbd34` — `process_prompts()` no longer clears `password_entry`
   unless its contents were already submitted, so keystrokes typed into
   the entry early are kept.
-- `c3839f6` — while an authentication is in progress and no prompt is
-  active yet, printable keystrokes (and Backspace) aimed at the user
-  list or the bare window are buffered into `password_entry`, which is
-  shown on first keystroke. This covers the remaining gap where focus
-  sits on the user list (greeter start and after a failed attempt) and
-  typing is swallowed by the combo's typeahead search. The `*other`
-  username flow is excluded.
+- `c3839f6` (+ follow-up) — while no prompt is active, printable
+  keystrokes (and Backspace) aimed at the user list or the bare window
+  are buffered into `password_entry`, which is shown on first
+  keystroke. This covers the gap where focus sits on the user list
+  (greeter start, after a failed attempt, after a cancel) and typing is
+  swallowed by the combo's typeahead search. The gate is "no prompt
+  active" rather than `in_authentication` — authenticate() is async, so
+  gating on it left a window (greeter start, post-cancel, the daemon
+  round-trip) where keys still died. Whether the next prompt wants a
+  password is decided from the combo's selected user: real users get a
+  password prompt; the `*other`/`*guest` flows are excluded.
 
 Local builds are versioned `2.0.9-1+bug909019[.N]` and installed with
 `apt-mark hold` so Debian updates do not replace the patched greeter;
