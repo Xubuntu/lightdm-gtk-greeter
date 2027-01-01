@@ -44,6 +44,27 @@ user-session=mysession
 
 Configuration is in keyfile format. For most installations you will want to change the keys in the `[Seat:*]` section as this applies to all seats on the system (normally just one). A configuration file showing all the possible keys is provided in [`data/lightdm.conf`](https://github.com/Canonical/lightdm/blob/master/data/lightdm.conf).
 
+## Local patches
+
+This fork carries two fixes on top of upstream 2.0.9 for
+[Debian bug #909019](https://bugs.debian.org/909019) — password text
+typed before the PAM prompt arrives gets discarded:
+
+- `62cbd34` — `process_prompts()` no longer clears `password_entry`
+  unless its contents were already submitted, so keystrokes typed into
+  the entry early are kept.
+- `c3839f6` — while an authentication is in progress and no prompt is
+  active yet, printable keystrokes (and Backspace) aimed at the user
+  list or the bare window are buffered into `password_entry`, which is
+  shown on first keystroke. This covers the remaining gap where focus
+  sits on the user list (greeter start and after a failed attempt) and
+  typing is swallowed by the combo's typeahead search. The `*other`
+  username flow is excluded.
+
+Local builds are versioned `2.0.9-1+bug909019[.N]` and installed with
+`apt-mark hold` so Debian updates do not replace the patched greeter;
+`~/build-greeter/fix-909019.sh` documents the build-and-repack flow.
+
 ## Questions
 
 Questions about LightDM and LightDM GTK Greeter should be asked on the [mailing list](https://lists.freedesktop.org/mailman/listinfo/lightdm). All questions are welcome.
