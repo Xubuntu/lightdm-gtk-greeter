@@ -53,17 +53,22 @@ typed before the PAM prompt arrives gets discarded:
 - `62cbd34` — `process_prompts()` no longer clears `password_entry`
   unless its contents were already submitted, so keystrokes typed into
   the entry early are kept.
-- `c3839f6` (+ follow-up) — while no prompt is active, printable
-  keystrokes (and Backspace) aimed at the user list or the bare window
-  are buffered into `password_entry`, which is shown on first
-  keystroke. This covers the gap where focus sits on the user list
-  (greeter start, after a failed attempt, after a cancel) and typing is
-  swallowed by the combo's typeahead search. The gate is "no prompt
-  active" rather than `in_authentication` — authenticate() is async, so
-  gating on it left a window (greeter start, post-cancel, the daemon
-  round-trip) where keys still died. Whether the next prompt wants a
-  password is decided from the combo's selected user: real users get a
-  password prompt; the `*other`/`*guest` flows are excluded.
+- `c3839f6` (+ follow-ups) — while no prompt is active, printable
+  keystrokes (and Backspace) aimed at the user list, the bare window,
+  the login/cancel buttons, or nothing at all are buffered into
+  whichever entry answers the next prompt, which is shown on first
+  keystroke. This covers every gap where typing is swallowed by the
+  combo's typeahead search: greeter start, after a failed attempt,
+  after a cancel, mid-cancel (`prompt_active` can outlive the dying
+  authentication), and the async `authenticate()` round-trip — the gate
+  is "no prompt active" rather than `in_authentication`, which left all
+  those windows open. The target is decided from the combo's selected
+  user plus `authentication_user`: a real user gets a password prompt,
+  `*other` buffers into `username_entry` until its username submits a
+  real name (then it switches to `password_entry`), and `*guest` never
+  prompts. Buffered text is per-identity — changing the selected or
+  authenticated user wipes both entries so a stale password cannot ride
+  into another account's prompt.
 
 Local builds are versioned `2.0.9-1+bug909019[.N]` and installed with
 `apt-mark hold` so Debian updates do not replace the patched greeter;
